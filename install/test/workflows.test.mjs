@@ -303,6 +303,7 @@ esac\n`, { mode: 0o755 });
   const step = stepRun(releaseYml(), "The published release's signed tarball is the one npm holds");
   const r = bash(step, work, {
     PATH: `${bin}:${process.env.PATH}`, VERSION: version, GITHUB_REPOSITORY: 'vibead/cli',
+    GITHUB_WORKSPACE: join(dir, '..', '..'), NPM_VIEW_DELAYS: '0 0 0 0 0 0',
     DRAFT: draft, REL: rel, INTEGRITY: integrity ?? good, NO_NPM: noNpm ? '1' : '',
   });
   return { ...r, out: r.stdout + r.stderr };
@@ -325,4 +326,55 @@ test('release.yml promote: passes only when the signed tarball is exactly what n
     assert.match(r.out, msg, what);
   }
   assert.notEqual(promoteRun({ version: 'not a version' }).status, 0, 'bad version');
+});
+
+// cli#74: npm view can lag behind a successful dist-tag add. The promote step
+// retries that read. A stale value then the right one passes; a value that stays
+// wrong fails after six reads and reports the last one. Zero delays in the test.
+test('release.yml promote: npm view retries a stale read and fails a read that stays wrong', () => {
+  const y = releaseYml();
+  const root = join(dir, '..', '..');
+  assert.match(y, /scripts\/npm-view-retry\.sh/);
+  const run = (answers) => {
+    const work = mkdtempSync(join(tmpdir(), 'vibead-view-'));
+    const bin = join(work, 'bin');
+    mkdirSync(bin);
+    const log = join(work, 'npm.log');
+    const count = join(work, 'count');
+    writeFileSync(count, '');
+    writeFileSync(join(bin, 'npm'), `#!/bin/bash
+printf '%s\\n' "$*" >> "$LOG"
+case "$1" in
+  dist-tag) exit 0 ;;
+  view)
+    n=$(grep -c . "$COUNT" || true)
+    printf 'x\\n' >> "$COUNT"
+    printf '%s\\n' "$ANSWERS" | sed -n "$((n + 1))p"
+    ;;
+esac
+`, { mode: 0o755 });
+    const started = Date.now();
+    const r = bash(stepRun(y, 'Add the dist-tag'), work, {
+      PATH: `${bin}:${process.env.PATH}`,
+      VERSION: V,
+      NPM_TAG: 'latest',
+      GITHUB_WORKSPACE: root,
+      NPM_VIEW_DELAYS: '0 0 0 0 0 0',
+      LOG: log,
+      COUNT: count,
+      ANSWERS: answers.join('\n'),
+    });
+    return { ...r, out: r.stdout + r.stderr, log: readFileSync(log, 'utf8'), ms: Date.now() - started };
+  };
+
+  const tagOk = run(['0.1.0-beta.36', V]);
+  assert.equal(tagOk.status, 0, tagOk.out);
+  assert.equal(tagOk.log.split('\n').filter(l => l.startsWith('view ')).length, 2, tagOk.log);
+  assert.ok(tagOk.ms < 3000, `stale-then-good took ${tagOk.ms}ms`);
+
+  const tagStale = run(Array(6).fill('0.1.0-beta.36'));
+  assert.notEqual(tagStale.status, 0, tagStale.out);
+  assert.match(tagStale.out, /dist-tag latest is not 0\.1\.0-beta\.99 \(last npm view: 0\.1\.0-beta\.36\)/);
+  assert.equal(tagStale.log.split('\n').filter(l => l.startsWith('view ')).length, 6, tagStale.log);
+  assert.doesNotMatch(tagStale.out, /npm publish/);
 });

@@ -472,7 +472,8 @@ test('install.sh: a Windows shell or another system gets one honest line and no 
 // errors, and refreshes a stored session over the network. `vibead status`
 // always exits 0 and prints the full report. The installer uses an attributes-
 // only macOS Keychain lookup (no -w/-g) and the credentials file. It never
-// runs secret-tool. When libsecret would be the store, it prints nothing.
+// runs secret-tool. On Linux with a session bus it asks the Secret Service
+// whether an item exists (SearchItems) and does not read the secret.
 const SIGNED_OUT_LINE = "Account: signed out. Ads still show, but you're not earning. Run `vibead login`.";
 
 function lastLine(stdout) {
@@ -581,23 +582,73 @@ test('install.sh: signed in (credentials file or keychain) prints no account lin
   const chain = sandbox();
   release(chain.rel, '0.1.0-beta.99');
   const path = stubBin(chain.home, 'secret-tool', '#!/bin/sh\necho called >> "$HOME/secret-tool.log"\nexit 0\n');
+  stubBin(chain.home, 'gdbus', '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOME/gdbus.log"\necho "([objectpath \'/org/freedesktop/secrets/collection/login/1\'], @ao [])"\nexit 0\n');
   const fromChain = runSh(chain, { PATH: path, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/vibead-test-bus' });
   assert.equal(fromChain.status, 0, fromChain.stdout + fromChain.stderr);
-  assert.doesNotMatch(fromChain.stdout + fromChain.stderr, /Account|signed out/);
+  assert.doesNotMatch(fromChain.stdout + fromChain.stderr, /Account|signed out|objectpath|refresh_token/);
   assert.equal(lastLine(fromChain.stdout), 'Setup finishes the first time you run vibead.');
-  assert.equal(existsSync(join(chain.home, 'secret-tool.log')), false, 'libsecret is not consulted');
+  assert.equal(existsSync(join(chain.home, 'secret-tool.log')), false, 'secret-tool is not consulted');
+  assert.match(readFileSync(join(chain.home, 'gdbus.log'), 'utf8'), /SearchItems/);
+  assert.doesNotMatch(readFileSync(join(chain.home, 'gdbus.log'), 'utf8'), /Unlock|GetSecret/);
   rmSync(chain.home, { recursive: true, force: true });
+
+  // An empty keyring is not a session. The credentials file still counts.
+  const emptyRing = sandbox();
+  release(emptyRing.rel, '0.1.0-beta.99');
+  const emptyPath = stubBin(emptyRing.home, 'gdbus', '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOME/gdbus.log"\necho "(@ao [], @ao [])"\nexit 0\n');
+  writeCredentials(emptyRing.home, { email: 'person@example.com', refresh_token: 'rt-test' });
+  const fromEmpty = runSh(emptyRing, { PATH: emptyPath, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/vibead-test-bus' });
+  assert.equal(fromEmpty.status, 0, fromEmpty.stdout + fromEmpty.stderr);
+  assert.doesNotMatch(fromEmpty.stdout + fromEmpty.stderr, /Account|signed out|refresh_token/);
+  rmSync(emptyRing.home, { recursive: true, force: true });
 
   // VIBEAD_CREDENTIAL_STORE=file is the CLI's "skip the keyring" mode, so the
   // file check still decides even when a session bus is set.
   const forced = sandbox();
   release(forced.rel, '0.1.0-beta.99');
   const forcedPath = stubBin(forced.home, 'secret-tool', '#!/bin/sh\necho called >> "$HOME/secret-tool.log"\nexit 0\n');
+  stubBin(forced.home, 'gdbus', '#!/bin/sh\necho called >> "$HOME/gdbus.log"\nexit 0\n');
   const fromForced = runSh(forced, { PATH: forcedPath, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/vibead-test-bus', VIBEAD_CREDENTIAL_STORE: 'file' });
   assert.equal(fromForced.status, 0, fromForced.stdout + fromForced.stderr);
   assert.equal(lastLine(fromForced.stdout), SIGNED_OUT_LINE, 'file store, no credentials file');
   assert.equal(existsSync(join(forced.home, 'secret-tool.log')), false);
+  assert.equal(existsSync(join(forced.home, 'gdbus.log')), false, 'file store does not ask the keyring');
   rmSync(forced.home, { recursive: true, force: true });
+});
+
+test('install.sh: a Linux session bus with no keyring item prints the signed-out line', { skip: !linuxX64 && 'Linux x64 only' }, () => {
+  const box = sandbox();
+  release(box.rel, '0.1.0-beta.99');
+  const path = stubBin(box.home, 'secret-tool', '#!/bin/sh\necho called >> "$HOME/secret-tool.log"\nexit 0\n');
+  stubBin(box.home, 'gdbus', '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$HOME/gdbus.log"\necho "(@ao [], @ao [])"\nexit 0\n');
+  const r = runSh(box, { PATH: path, DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/vibead-test-bus' });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(lastLine(r.stdout), SIGNED_OUT_LINE);
+  assert.equal(r.stdout.replace(/\r/g, '').split(SIGNED_OUT_LINE).length, 2, 'printed once');
+  assert.equal(existsSync(join(box.home, 'secret-tool.log')), false);
+  const log = readFileSync(join(box.home, 'gdbus.log'), 'utf8');
+  assert.match(log, /org\.freedesktop\.Secret\.Service\.SearchItems/);
+  assert.match(log, /service': <'vibead'>/);
+  assert.match(log, /account': <'https:\/\/www\.vibead\.ai'>/);
+  assert.doesNotMatch(log, /Unlock|GetSecret|secret-tool/);
+  assert.doesNotMatch(r.stdout + r.stderr, /objectpath|refresh_token/);
+  rmSync(box.home, { recursive: true, force: true });
+
+  // A call that fails, or a site that is not safe to pass through, prints nothing.
+  for (const [label, script, env] of [
+    ['gdbus fails', '#!/bin/sh\necho called >> "$HOME/gdbus.log"\nexit 1\n', { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/vibead-test-bus' }],
+    ['odd site', '#!/bin/sh\necho called >> "$HOME/gdbus.log"\nexit 0\n', { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/vibead-test-bus', VIBEAD_SITE_URL: "https://www.vibead.ai'" }],
+  ]) {
+    const other = sandbox();
+    release(other.rel, '0.1.0-beta.99');
+    const otherPath = stubBin(other.home, 'gdbus', script);
+    const out = runSh(other, { PATH: otherPath, ...env });
+    assert.equal(out.status, 0, `${label}\n${out.stdout}${out.stderr}`);
+    assert.doesNotMatch(out.stdout + out.stderr, /Account|signed out/, label);
+    assert.equal(lastLine(out.stdout), 'Setup finishes the first time you run vibead.', label);
+    if (label === 'odd site') assert.equal(existsSync(join(other.home, 'gdbus.log')), false, label);
+    rmSync(other.home, { recursive: true, force: true });
+  }
 });
 
 test('install.sh: a failed or timed-out session check prints nothing extra and still installs', { skip: !linuxX64 && 'Linux x64 only' }, () => {
@@ -614,8 +665,10 @@ test('install.sh: a failed or timed-out session check prints nothing extra and s
 
   const hung = sandbox();
   release(hung.rel, '0.1.0-beta.99');
+  const hungPath = stubBin(hung.home, 'secret-tool', '#!/bin/sh\necho called >> "$HOME/secret-tool.log"\nexec sleep 30\n');
+  stubBin(hung.home, 'gdbus', '#!/bin/sh\necho called >> "$HOME/gdbus.log"\nexec sleep 30\n');
   cases.push(['secret-tool is not run', hung, {
-    PATH: stubBin(hung.home, 'secret-tool', '#!/bin/sh\necho called >> "$HOME/secret-tool.log"\nexec sleep 30\n'),
+    PATH: hungPath,
     DBUS_SESSION_BUS_ADDRESS: 'unix:path=/tmp/vibead-test-bus',
   }]);
 
@@ -629,8 +682,9 @@ test('install.sh: a failed or timed-out session check prints nothing extra and s
     assert.doesNotMatch(r.stdout + r.stderr, /Account|signed out|secret-tool|refresh_token/, label);
     assert.ok(elapsed < 12000, `${label}: check took ${elapsed}ms`);
     if (label === 'secret-tool is not run') {
-      assert.ok(elapsed < 3000, `${label}: took ${elapsed}ms`);
+      assert.ok(elapsed < 8000, `${label}: took ${elapsed}ms`);
       assert.equal(existsSync(join(box.home, 'secret-tool.log')), false);
+      assert.equal(existsSync(join(box.home, 'gdbus.log')), true, 'the keyring probe was attempted');
     }
     rmSync(box.home, { recursive: true, force: true });
   }
@@ -644,6 +698,8 @@ test('install.sh: never calls security with -w or -g, and never runs secret-tool
     assert.doesNotMatch(line, /(^|[\s=])-[wg](\s|$)/, line);
   }
   assert.doesNotMatch(code, /\bsecret-tool\b/);
+  assert.match(code, /org\.freedesktop\.Secret\.Service\.SearchItems/);
+  assert.doesNotMatch(code, /Unlock|GetSecrets|--interactive/);
 });
 
 test('install.sh: a failed install does not print the account line', { skip: !linuxX64 && 'Linux x64 only' }, () => {
@@ -653,6 +709,96 @@ test('install.sh: a failed install does not print the account line', { skip: !li
   assert.notEqual(r.status, 0);
   assert.doesNotMatch(r.stdout + r.stderr, /Account|signed out/);
   rmSync(box.home, { recursive: true, force: true });
+});
+
+// cli#63: cosign v2.4.1 rejects the v0.3 bundle unless --new-bundle-format is set.
+// v2.6.0 and v3 read it without that flag. A failed verify installs nothing.
+function cosignStub(home, version, mode) {
+  const body = `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/cosign.log"
+if [ "$1" = version ]; then
+  printf 'GitVersion: v${version}\\n'
+  exit 0
+fi
+case '${mode}' in
+  flag) printf '%s' "$*" | grep -q -- '--new-bundle-format' && exit 0; exit 1 ;;
+  plain) printf '%s' "$*" | grep -q -- '--new-bundle-format' && exit 1; exit 0 ;;
+  never) exit 1 ;;
+esac
+exit 1
+`;
+  return stubBin(home, 'cosign', body);
+}
+
+function nothingInstalled(home) {
+  assert.equal(existsSync(join(home, '.vibead')), false);
+  assert.equal(existsSync(join(home, '.local')), false);
+}
+
+test('install.sh: cosign v2.4.1 verifies with --new-bundle-format; v2.6.0 and v3 do not need it', { skip: !linuxX64 && 'Linux x64 only' }, () => {
+  const cases = [
+    ['2.4.1', 'flag'],
+    ['2.5.0', 'flag'],
+    ['2.6.0', 'plain'],
+    ['3.1.4', 'plain'],
+  ];
+  for (const [version, mode] of cases) {
+    const box = sandbox();
+    release(box.rel, '0.1.0-beta.99');
+    writeFileSync(join(box.rel, 'download', 'v0.1.0-beta.99', 'SHA256SUMS.sigstore.json'), '{}\n');
+    const path = cosignStub(box.home, version, mode);
+    const r = runSh(box, { PATH: path });
+    assert.equal(r.status, 0, `${version}\n${r.stdout}${r.stderr}`);
+    assert.match(r.stdout, /Signature verified \(Sigstore\)\./, version);
+    const log = readFileSync(join(box.home, 'cosign.log'), 'utf8');
+    const verifies = log.split('\n').filter(line => line.includes('verify-blob'));
+    if (mode === 'flag') {
+      assert.equal(verifies.length, 2, `${version}: ${log}`);
+      assert.doesNotMatch(verifies[0], /--new-bundle-format/);
+      assert.match(verifies[1], /--new-bundle-format/);
+    } else {
+      assert.equal(verifies.length, 1, `${version}: ${log}`);
+      assert.doesNotMatch(log, /--new-bundle-format/, version);
+    }
+    rmSync(box.home, { recursive: true, force: true });
+  }
+});
+
+test('install.sh: a failed signature check or a missing bundle installs nothing', { skip: !linuxX64 && 'Linux x64 only' }, () => {
+  const old = sandbox();
+  release(old.rel, '0.1.0-beta.99');
+  writeFileSync(join(old.rel, 'download', 'v0.1.0-beta.99', 'SHA256SUMS.sigstore.json'), '{}\n');
+  const oldRun = runSh(old, { PATH: cosignStub(old.home, '2.4.1', 'never') });
+  assert.notEqual(oldRun.status, 0, oldRun.stdout + oldRun.stderr);
+  assert.match(oldRun.stderr, /cosign v2\.6\.0 or newer is needed to verify this release; found v2\.4\.1\./);
+  assert.doesNotMatch(oldRun.stdout + oldRun.stderr, /Signature verified/);
+  nothingInstalled(old.home);
+  const oldLog = readFileSync(join(old.home, 'cosign.log'), 'utf8');
+  assert.equal(oldLog.split('\n').filter(line => line.includes('verify-blob')).length, 2, oldLog);
+  rmSync(old.home, { recursive: true, force: true });
+
+  const modern = sandbox();
+  release(modern.rel, '0.1.0-beta.99');
+  writeFileSync(join(modern.rel, 'download', 'v0.1.0-beta.99', 'SHA256SUMS.sigstore.json'), '{}\n');
+  const modernRun = runSh(modern, { PATH: cosignStub(modern.home, '3.1.4', 'never') });
+  assert.notEqual(modernRun.status, 0, modernRun.stdout + modernRun.stderr);
+  assert.match(modernRun.stderr, /Could not verify the signature of SHA256SUMS\. Nothing was installed\./);
+  assert.doesNotMatch(modernRun.stderr, /v2\.6\.0 or newer/);
+  nothingInstalled(modern.home);
+  const modernLog = readFileSync(join(modern.home, 'cosign.log'), 'utf8');
+  assert.equal(modernLog.split('\n').filter(line => line.includes('verify-blob')).length, 1, modernLog);
+  assert.doesNotMatch(modernLog, /--new-bundle-format/);
+  rmSync(modern.home, { recursive: true, force: true });
+
+  const missing = sandbox();
+  release(missing.rel, '0.1.0-beta.99');
+  const missingRun = runSh(missing, { PATH: cosignStub(missing.home, '2.6.5', 'plain') });
+  assert.notEqual(missingRun.status, 0, missingRun.stdout + missingRun.stderr);
+  assert.match(missingRun.stderr, /Could not download the signature of SHA256SUMS\. Nothing was installed\./);
+  assert.doesNotMatch(missingRun.stderr, /Could not verify the signature/);
+  nothingInstalled(missing.home);
+  assert.equal(existsSync(join(missing.home, 'cosign.log')), false, 'cosign is not run when the bundle is missing');
+  rmSync(missing.home, { recursive: true, force: true });
 });
 
 // CLI Tester re-check: VIBEAD_RELEASE_BASE is test-only. Left in a profile without
