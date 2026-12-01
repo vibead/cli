@@ -628,8 +628,8 @@ test('install.sh: a Linux session bus with no keyring item prints the signed-out
   assert.equal(existsSync(join(box.home, 'secret-tool.log')), false);
   const log = readFileSync(join(box.home, 'gdbus.log'), 'utf8');
   assert.match(log, /org\.freedesktop\.Secret\.Service\.SearchItems/);
-  assert.match(log, /service': <'vibead'>/);
-  assert.match(log, /account': <'https:\/\/www\.vibead\.ai'>/);
+  assert.match(log, /\{'service': 'vibead', 'account': 'https:\/\/www\.vibead\.ai'\}/);
+  assert.doesNotMatch(log, /<'[^']*'>/);
   assert.doesNotMatch(log, /Unlock|GetSecret|secret-tool/);
   assert.doesNotMatch(r.stdout + r.stderr, /objectpath|refresh_token/);
   rmSync(box.home, { recursive: true, force: true });
@@ -649,6 +649,33 @@ test('install.sh: a Linux session bus with no keyring item prints the signed-out
     if (label === 'odd site') assert.equal(existsSync(join(other.home, 'gdbus.log')), false, label);
     rmSync(other.home, { recursive: true, force: true });
   }
+});
+
+const hasGlib = spawnSync('python3', ['-c', 'import gi; gi.require_version("GLib","2.0"); from gi.repository import GLib'], { encoding: 'utf8' }).status === 0;
+
+// The argument gdbus sends is a{ss}. Angle brackets are a{sv} and GLib's
+// parser, the one gdbus uses, rejects them for SearchItems.
+test('install.sh: the SearchItems argument is a{ss}, and the angle-bracket form is not', { skip: !hasGlib && 'needs PyGObject GLib to parse the GVariant' }, () => {
+  const code = readFileSync(installSh, 'utf8').split('\n').filter(line => !/^\s*#/.test(line)).join('\n');
+  assert.match(code, /\{'service': 'vibead', 'account': '\$1'\}/);
+  assert.doesNotMatch(code, /<'[^']*'>/);
+  const sample = "{'service': 'vibead', 'account': 'https://www.vibead.ai'}";
+  const bad = "{'service': <'vibead'>, 'account': <'https://www.vibead.ai'>}";
+  const r = spawnSync('python3', ['-c', `
+import gi
+gi.require_version('GLib', '2.0')
+from gi.repository import GLib
+def parse(text):
+    try:
+        GLib.Variant.parse(GLib.VariantType.new('a{ss}'), text)
+        return 'ok'
+    except Exception:
+        return 'bad'
+print(parse(${JSON.stringify(sample)}))
+print(parse(${JSON.stringify(bad)}))
+`], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'ok\nbad\n');
 });
 
 test('install.sh: a failed or timed-out session check prints nothing extra and still installs', { skip: !linuxX64 && 'Linux x64 only' }, () => {
@@ -699,6 +726,8 @@ test('install.sh: never calls security with -w or -g, and never runs secret-tool
   }
   assert.doesNotMatch(code, /\bsecret-tool\b/);
   assert.match(code, /org\.freedesktop\.Secret\.Service\.SearchItems/);
+  assert.match(code, /\{'service': 'vibead', 'account': '\$1'\}/);
+  assert.doesNotMatch(code, /<'[^']*'>/);
   assert.doesNotMatch(code, /Unlock|GetSecrets|--interactive/);
 });
 
@@ -770,7 +799,7 @@ test('install.sh: a failed signature check or a missing bundle installs nothing'
   writeFileSync(join(old.rel, 'download', 'v0.1.0-beta.99', 'SHA256SUMS.sigstore.json'), '{}\n');
   const oldRun = runSh(old, { PATH: cosignStub(old.home, '2.4.1', 'never') });
   assert.notEqual(oldRun.status, 0, oldRun.stdout + oldRun.stderr);
-  assert.match(oldRun.stderr, /cosign v2\.6\.0 or newer is needed to verify this release; found v2\.4\.1\./);
+  assert.match(oldRun.stderr, /This release needs cosign 2\.6\.0 or newer \(found v2\.4\.1\)\. Upgrade cosign, or remove it from PATH to install with the checksum only\. Nothing was installed\./);
   assert.doesNotMatch(oldRun.stdout + oldRun.stderr, /Signature verified/);
   nothingInstalled(old.home);
   const oldLog = readFileSync(join(old.home, 'cosign.log'), 'utf8');

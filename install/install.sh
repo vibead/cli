@@ -279,7 +279,7 @@ verify_signature() {
       say "Signature verified (Sigstore)."
       return 0
     fi
-    fail "cosign v2.6.0 or newer is needed to verify this release; found v$ver. Upgrade cosign, or remove it from PATH to install with checksum verification only."
+    fail "This release needs cosign 2.6.0 or newer (found v$ver). Upgrade cosign, or remove it from PATH to install with the checksum only. Nothing was installed."
   fi
   fail "Could not verify the signature of SHA256SUMS. Nothing was installed."
 }
@@ -505,13 +505,14 @@ secret_service_search() {
     *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:/._-]*) return 1 ;;
   esac
   command -v gdbus >/dev/null 2>&1 || return 1
+  # a{ss}: plain strings. Angle brackets are a{sv}, which gdbus rejects for SearchItems.
   # --timeout 5 and no --interactive: a locked collection is reported, not unlocked.
   run_bounded gdbus call --session \
     --dest org.freedesktop.secrets \
     --object-path /org/freedesktop/secrets \
     --method org.freedesktop.Secret.Service.SearchItems \
     --timeout 5 \
-    "{'service': <'vibead'>, 'account': <'$1'>}"
+    "{'service': 'vibead', 'account': '$1'}"
 }
 
 # Prints "in" (a macOS Keychain item exists; its secret is not read) or "file"
