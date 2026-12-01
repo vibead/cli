@@ -224,19 +224,64 @@ detect_platform() {
   esac
 }
 
+# MAJOR.MINOR.PATCH from `cosign version`, or empty when the output has none.
+cosign_version() {
+  raw=$(cosign version 2>/dev/null) || return 0
+  printf '%s\n' "$raw" | sed -n 's/.*[Vv]\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
+}
+
+# 0 when $1 is strictly older than $2. Both are MAJOR.MINOR.PATCH.
+version_below() {
+  a=$1
+  b=$2
+  a_maj=${a%%.*}; a_rest=${a#*.}; a_min=${a_rest%%.*}; a_pat=${a_rest#*.}
+  b_maj=${b%%.*}; b_rest=${b#*.}; b_min=${b_rest%%.*}; b_pat=${b_rest#*.}
+  case "$a_maj$a_min$a_pat$b_maj$b_min$b_pat" in
+    *[!0-9]*) return 1 ;;
+  esac
+  if [ "$a_maj" -lt "$b_maj" ]; then return 0; fi
+  if [ "$a_maj" -gt "$b_maj" ]; then return 1; fi
+  if [ "$a_min" -lt "$b_min" ]; then return 0; fi
+  if [ "$a_min" -gt "$b_min" ]; then return 1; fi
+  [ "$a_pat" -lt "$b_pat" ]
+}
+
+# $1 is "--new-bundle-format" or empty. Stdout and stderr are discarded.
+# A non-zero status is a failed verification, never a success.
+cosign_verify_blob() {
+  if [ -n "$1" ]; then
+    cosign verify-blob "$1" --bundle "$tmp/SHA256SUMS.sigstore.json" \
+      --certificate-identity-regexp "$signer" --certificate-oidc-issuer "$issuer" \
+      "$tmp/SHA256SUMS" >/dev/null 2>&1
+    return $?
+  fi
+  cosign verify-blob --bundle "$tmp/SHA256SUMS.sigstore.json" \
+    --certificate-identity-regexp "$signer" --certificate-oidc-issuer "$issuer" \
+    "$tmp/SHA256SUMS" >/dev/null 2>&1
+}
+
+# sign-release.yml signs with cosign v3, which writes a v0.3 Sigstore bundle.
+# cosign 2.6.0 and newer read that bundle by default (2.6.5 and 3.1.4 do).
+# 2.4.1 reads it only with --new-bundle-format. A failed check never installs.
 verify_signature() {
   if ! command -v cosign >/dev/null 2>&1; then
     [ -z "${VIBEAD_REQUIRE_SIGNATURE:-}" ] || fail "VIBEAD_REQUIRE_SIGNATURE is set but cosign is not installed."
     return 0
   fi
-  if fetch "$1" "$tmp/SHA256SUMS.sigstore.json" 2>/dev/null &&
-    cosign verify-blob --bundle "$tmp/SHA256SUMS.sigstore.json" \
-      --certificate-identity-regexp "$signer" --certificate-oidc-issuer "$issuer" \
-      "$tmp/SHA256SUMS" >/dev/null 2>&1; then
+  fetch "$1" "$tmp/SHA256SUMS.sigstore.json" 2>/dev/null || fail "Could not download the signature of SHA256SUMS. Nothing was installed."
+  if cosign_verify_blob ""; then
     say "Signature verified (Sigstore)."
-  else
-    fail "Could not verify the signature of SHA256SUMS. Nothing was installed."
+    return 0
   fi
+  ver=$(cosign_version) || ver=
+  if [ -n "$ver" ] && version_below "$ver" "2.6.0"; then
+    if cosign_verify_blob "--new-bundle-format"; then
+      say "Signature verified (Sigstore)."
+      return 0
+    fi
+    fail "This release needs cosign 2.6.0 or newer (found v$ver). Upgrade cosign, or remove it from PATH to install with the checksum only. Nothing was installed."
+  fi
+  fail "Could not verify the signature of SHA256SUMS. Nothing was installed."
 }
 
 ensure_path() {
@@ -400,13 +445,15 @@ print_shadow_line() {
 # macOS: `security find-generic-password -s vibead -a <site>` with no -w and no
 # -g (attributes only; those flags print the password and can raise an allow-
 # access dialog). Item present means signed in. The secret is never read.
-# libsecret: secret-tool lookup and search return the secret and can prompt to
-# unlock a locked keyring, and no secret-tool mode is guaranteed non-interactive,
-# so this script never runs secret-tool. When that is the CLI's store the result
-# is unknown and this line is not printed. Otherwise ~/.vibead/credentials (a
-# file under the home directory, no system prompt): a non-empty refresh_token
-# means signed in. The lookup is bounded (~5s). Any timeout or error prints
-# nothing and never fails the install.
+# Linux with a session bus: the CLI stores the session in the Secret Service
+# (attributes service=vibead, account=<site>) and falls back to the credentials
+# file. SearchItems reports whether that item exists. It does not unlock the
+# collection and does not return the secret. secret-tool lookup and search do
+# both, and can prompt, so this script never runs secret-tool. No gdbus, a
+# failed call, or a timed-out call means unknown and this line is not printed.
+# Otherwise ~/.vibead/credentials (a file under the home directory, no system
+# prompt): a non-empty refresh_token means signed in. The lookup is bounded
+# (~5s). Any timeout or error prints nothing and never fails the install.
 note_signed_out() {
   if account_signed_out; then
     say "Account: signed out. Ads still show, but you're not earning. Run \`vibead login\`."
@@ -450,6 +497,24 @@ run_bounded() {
   return 124
 }
 
+# SearchItems for service=vibead and account=<site>. Prints the reply.
+# Returns 1 when gdbus is missing, the site is not safe to pass as an argument,
+# or the call fails. The reply is object paths only; the secret is not in it.
+secret_service_search() {
+  case "$1" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:/._-]*) return 1 ;;
+  esac
+  command -v gdbus >/dev/null 2>&1 || return 1
+  # a{ss}: plain strings. Angle brackets are a{sv}, which gdbus rejects for SearchItems.
+  # --timeout 5 and no --interactive: a locked collection is reported, not unlocked.
+  run_bounded gdbus call --session \
+    --dest org.freedesktop.secrets \
+    --object-path /org/freedesktop/secrets \
+    --method org.freedesktop.Secret.Service.SearchItems \
+    --timeout 5 \
+    "{'service': 'vibead', 'account': '$1'}"
+}
+
 # Prints "in" (a macOS Keychain item exists; its secret is not read) or "file"
 # (look at ~/.vibead/credentials). Returns 1 when the answer is unknown.
 keychain_state() {
@@ -473,8 +538,13 @@ keychain_state() {
     return 1
   fi
   if [ "$acct_os" = Linux ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-    # Not called: secret-tool would read the secret and can prompt. Unknown.
-    return 1
+    acct_reply=$(secret_service_search "$1") || return 1
+    if printf '%s' "$acct_reply" | grep -q '/org/freedesktop/secrets/'; then
+      printf '%s\n' in
+      return 0
+    fi
+    printf '%s\n' file
+    return 0
   fi
   printf '%s\n' file
   return 0

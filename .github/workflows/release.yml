@@ -220,7 +220,8 @@ jobs:
     name: Promote on npm - add the dist-tag (mode promote, Trusted Publishing)
     if: github.ref == 'refs/heads/main' && inputs.mode == 'promote'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Two npm view checks can each wait out six reads (5+10+20+30+45+60s).
+    timeout-minutes: 10
     # The same environment and workflow file as the npm job: the npm trusted-publisher
     # entry names release.yml and environment npm, and must also have "Allow npm dist-tag".
     environment: npm
@@ -228,6 +229,9 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '22'
@@ -266,10 +270,11 @@ jobs:
           [ "$(tar -xOzf "$tgz" package/package.json | jq -r '.name + "@" + .version')" = "@vibead/cli@$VERSION" ] || { echo "$tgz is not @vibead/cli@$VERSION"; exit 1; }
           # npm's integrity is the SHA-512 of the tarball it stores. Equal means the signed
           # tarball is what npm serves; nothing is published here, so a mismatch stops the run.
+          # npm view is retried (cli#74): a registry read can lag behind the publish.
           want="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
-          have=$(npm view "@vibead/cli@$VERSION" dist.integrity)
+          have=$("$GITHUB_WORKSPACE/scripts/npm-view-retry.sh" "$want" "@vibead/cli@$VERSION" dist.integrity) || true
           [ -n "$have" ] || { echo "@vibead/cli@$VERSION is not on npm; run mode release"; exit 1; }
-          [ "$have" = "$want" ] || { echo "npm's @vibead/cli@$VERSION is not the signed $tgz"; exit 1; }
+          [ "$have" = "$want" ] || { echo "npm's @vibead/cli@$VERSION is not the signed $tgz (last npm view: $have)"; exit 1; }
           echo "npm holds the signed $tgz ($VERSION)"
       # Needs "Allow npm dist-tag" on the package's trusted-publisher entry (off by default).
       # Moving a tag to the version it already has is a no-op, which is how this is rehearsed.
@@ -281,7 +286,9 @@ jobs:
           set -euo pipefail
           npm dist-tag add "@vibead/cli@$VERSION" "$NPM_TAG"
           npm dist-tag ls @vibead/cli
-          [ "$(npm view @vibead/cli "dist-tags.$NPM_TAG")" = "$VERSION" ] || { echo "dist-tag $NPM_TAG is not $VERSION"; exit 1; }
+          # Same bounded read as the integrity check (cli#74). A miss still fails.
+          seen=$("$GITHUB_WORKSPACE/scripts/npm-view-retry.sh" "$VERSION" @vibead/cli "dist-tags.$NPM_TAG") || true
+          [ "$seen" = "$VERSION" ] || { echo "dist-tag $NPM_TAG is not $VERSION (last npm view: ${seen:-empty})"; exit 1; }
 
   promote-release:
     name: Promote the GitHub Release (Latest only for npm_tag latest)
