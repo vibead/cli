@@ -1,8 +1,8 @@
 {
-  "version": "0.1.0-beta.46",
+  "version": "0.1.0-beta.47",
   "platforms": {
-    "darwin-arm64": "677b84fda47916bc7664cb67b089e5355ad73a3643ca6937e854b0a0d005fbab",
-    "darwin-x64": "a53dd195a64355f461a46d61fb8e73e6e27561ae85989141586508874cec7b03",
-    "linux-x64": "f35d6c47974e25748d284568e27236948f6495dc0b9bebf483da6baf67fcdb87"
+    "darwin-arm64": "acc7e97e5feb2a58d9974a201e31dd0917c9f83b3d27a59a610b45582314e6c1",
+    "darwin-x64": "1dcf547fe0b517c2430fca0d2ae10b0ac902cc4baf7890dc89f0ad0cb3648ba0",
+    "linux-x64": "d15b9b5538515a7fc93926a17ae0a701a9f6f88aa67310fbc3c4a58e00cfdf88"
   }
 }
