@@ -151,6 +151,9 @@ These are the only three statuses.
 - **UI-10** One sign-in for users and sponsors: every sponsor entry point uses the shared `/login?as=sponsor`, never a separate sponsor sign-in. A feature switched off by a per-env flag is hidden on that env, not shown broken.
   *In vibead/cli:* N/A — no web pages here; the site is vibead/vibead-ai.
   *Evidence:* the CTA hrefs, plus the flag value for the env that serves the page.
+- **UI-11** User-facing copy is read aloud against the spec wording.
+  *In vibead/cli:* N/A — no web pages here; the site is vibead/vibead-ai.
+  *Evidence:* a record that the changed copy was read aloud against the spec wording, with any mismatch named, or `N/A - <reason>` when the change has no user-facing copy.
 
 ## CLI: CLI and agent integrations (release candidates and any CLI change that affects output)
 
@@ -188,6 +191,8 @@ Run this on a clean Linux cloud test machine with a fresh `$HOME`. **Any user fr
   *Evidence:* the machine state after the run, plus the revoked install hashes (hashes only, never keys).
 - **CLI-14** Installers (`curl | sh`, the npm launcher; no Windows installer since beta.36 RC3 W1) edit shell profiles idempotently (one marker-delimited block) and are tested against `file://` fake releases in a temp `$HOME`, never the real `~/.vibead` or the network.
   *Evidence:* the test names, plus a second install run showing no second profile edit.
+- **CLI-15** Terminal-output changes are tested under tmux/screen.
+  *Evidence:* the tmux or screen session evidence (capture or test name), or `N/A - <reason>` when the change has no terminal output.
 
 ## SAFE: safety and infra
 
@@ -216,6 +221,8 @@ Run this on a clean Linux cloud test machine with a fresh `$HOME`. **Any user fr
 - **SAFE-9** **The package builds and imports for every changed Lambda.** For each Lambda whose code, imports or shared modules changed, the deploy artifact (the zip `build.py` produces, not the source tree) is built, unpacked into a clean directory, and its handler module is imported with only the runtime's Python and the packaged dependencies. Every module the handler imports (including new shared files such as `dashboard*.py`) must be in the zip. A CI test does this build-and-import for every Lambda in the repo.
   *Evidence:* the build-and-import test name and its CI run on the head, plus a QA-run `python -c 'import <handler>'` from each unpacked zip (added Oct 23 2026 after the #233 outage: auth-api returned 500 "No module named dashboard" because build.py omitted the new file).
   *In vibead/cli:* N/A — no Lambda functions or `build.py` packages here.
+- **SAFE-10** Any change touching credentials or keys lists every endpoint they can be sent to, and you check each one.
+  *Evidence:* the list of endpoints and the check of each one, or `N/A - <reason>` when the change does not touch credentials or keys.
 
 ## DATA: data and privacy
 
@@ -271,6 +278,8 @@ Run this on a clean Linux cloud test machine with a fresh `$HOME`. **Any user fr
   *Evidence:* the lesson file path.
 - **BUG-6** At most **3 QA rounds** per PR. After a third FAIL the Engineer escalates to the Chief of Staff with options and a recommendation instead of a fourth handoff.
   *Evidence:* the round number in the QA verdict, plus the escalation message.
+- **BUG-7** For a bug fix, rerun the original reproduction against the real dependency (e.g. real D-Bus/PyGObject), not only mocks.
+  *Evidence:* the original reproduction steps or command, the real dependency used, and the result, or `N/A - <reason>` when the change is not a bug fix.
 
 ---
 

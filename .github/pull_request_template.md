@@ -56,6 +56,7 @@ Docs (DOC-1): <files changed | docs: n/a - why>
 - [ ] UI-8 no dead ends or fake buttons: <link check> → in vibead/cli: N/A — no web pages here
 - [ ] UI-9 no founder names or third-party platform/vendor names; `npm run check:copy` passes: <output> → in vibead/cli: N/A — no web pages here
 - [ ] UI-10 one sign-in (`/login?as=sponsor`); flagged-off features hidden: <hrefs + flag value> → in vibead/cli: N/A — no web pages here
+- [ ] UI-11 user-facing copy is read aloud against the spec wording: <read-aloud note> → in vibead/cli: N/A — no web pages here
 
 ### CLI / agents
 - [ ] CLI-1 fresh install from the exact release artefact: <version, sha256>
@@ -72,6 +73,7 @@ Docs (DOC-1): <files changed | docs: n/a - why>
 - [ ] CLI-12 model inputs/outputs untouched; no prompts or code collected: <code lines, request fields>
 - [ ] CLI-13 hosted machine paused; test keys revoked: <hashes only>
 - [ ] CLI-14 installers: idempotent profile edit, `file://` fake-release tests: <tests>
+- [ ] CLI-15 terminal-output changes are tested under tmux/screen: <tmux/screen evidence>
 
 ### Safety / infra
 - [ ] SAFE-1 explicit env guard; wrong/missing env refused: <code line + refusal output>
@@ -83,6 +85,7 @@ Docs (DOC-1): <files changed | docs: n/a - why>
 - [ ] SAFE-7 per-env flag, default off; prod only via reviewed config + guard test: <flag, values, test>
 - [ ] SAFE-8 `VIBEAD_AWS_*` → `AWS_*`, VibeAd account only, Terraform 1.10.5, ≥ US$20/month held for the Chief of Staff: <evidence> → in vibead/cli: N/A — no AWS commands or Terraform here
 - [ ] SAFE-9 the package builds and imports for every changed Lambda (the build.py zip, unpacked clean, handler imported): <build-and-import CI test on head + QA's import from each zip> → in vibead/cli: N/A — no Lambda functions here
+- [ ] SAFE-10 any change touching credentials or keys lists every endpoint they can be sent to, and you check each one: <endpoint list + check>
 
 ### Data / privacy
 - [ ] DATA-1 retention/TTL proven and pinned by tests: <tests, mutants> → in vibead/cli: N/A — retention and TTL live in vibead-ai
@@ -110,3 +113,4 @@ Docs (DOC-1): <files changed | docs: n/a - why>
 - [ ] BUG-4 recurring class → `lessons/` file + automated check + DoD line: <links>
 - [ ] BUG-5 one `lessons/` file per QA FAIL; LESSONS.md takes no new lessons: <path>
 - [ ] BUG-6 QA round n of 3 (escalate to the Chief of Staff after the third FAIL)
+- [ ] BUG-7 for a bug fix, rerun the original reproduction against the real dependency (e.g. real D-Bus/PyGObject), not only mocks: <repro + real dependency + result>
