@@ -45,19 +45,26 @@ Works with **Claude Code, Codex and OpenCode** on **macOS (Apple Silicon, Intel)
 <details>
 <summary><b>What install (or <code>vibead enable</code>) changes</b></summary>
 
-Install connects the agents it finds, without a question, and prints what it did. `vibead enable` (to turn ads back on after `vibead disable`) lists every file it will change and asks before touching anything. Use `--dry-run` to preview only.
+The npm package `@vibead/cli` has a `postinstall` script. When npm lets it run (npm 10 and 11, with a terminal), it connects the agents it finds. npm 12 blocks global install scripts. CI, `npm --ignore-scripts`, an install with no terminal, and Homebrew also skip it. In those cases, and if the script fails, the first `vibead` run finishes setup. Agents connect on install, or on the first `vibead` run, whichever comes first.
 
-- **Claude Code:** adds a status line, spinner tips and turn hooks to `~/.claude/settings.json`. The hooks print nothing, so nothing reaches the model.
-- **OpenCode:** adds a plugin: a line in the status area on OpenCode 1.19+ (the first turn shows a short notice, then the ad), a labelled toast on 1.18.
-- **Codex:** a `codex` shell function in your shell's rc file (`~/.bashrc` or `~/.zshrc`) that runs `vibead codex`, and plain `codex` if VibeAd is gone.
+`vibead enable` (to turn ads back on after `vibead disable`) lists every file it will change and asks before touching anything. Use `--dry-run` to preview only.
 
-Ads are labelled `[Ad]` and appear only in status or notification UI. `vibead disable` removes only VibeAd's changes and keeps yours; `vibead uninstall` also removes VibeAd's files and the `vibead` command.
+When setup runs, it connects the agents it finds, and journals every file it changes:
+
+- **Claude Code:** edits `~/.claude/settings.json`. It sets a status line command, and adds UserPromptSubmit, Stop and SessionEnd hooks. The hooks write a short turn marker only. They print nothing, so nothing reaches the model.
+- **OpenCode 1.19+:** adds `~/.config/opencode/vibead/vibead-ads.tsx` and lists that plugin in `~/.config/opencode/tui.json` (other `tui.json` settings are kept). OpenCode 1.18 gets `~/.config/opencode/plugins/vibead-ads.js`, which shows a labelled toast.
+- **Codex:** adds a marked `codex` function in your shell file, which runs `vibead codex`, and runs plain `codex` if VibeAd is gone. The file is `~/.zshrc` or `~/.bashrc`, plus `~/.bash_profile` on a Mac; Fish gets `~/.config/fish/conf.d/vibead.fish`. If none of those exist, it may create `~/.profile`. The wrapper adds Codex hooks for that session only; it does not write a lasting `hooks.json` at install. Codex may then ask you to review those hooks. Choose "Trust all and continue" to see ads; it asks again each time you turn VibeAd back on.
+
+VibeAd also writes its own state under `~/.vibead` (ad cache, turn markers, an install key kept on the device). The npm path caches the verified kit in `~/.cache/vibead`. The curl installer (`curl -fsSL https://www.vibead.ai/install | sh`) installs the kit under `~/.vibead` and links `~/.local/bin/vibead`. It does not edit your shell profile to change `PATH`; if `~/.local/bin` is not already on `PATH`, it prints the line to add.
+
+Ads are labelled `[Ad]` and appear only in status or notification UI. `vibead disable` removes only VibeAd's changes and keeps yours, including Codex trust entries VibeAd added in `~/.codex/config.toml`. The `vibead` command and the kit stay installed. `vibead uninstall` does that restore, then removes VibeAd's files (`~/.vibead`, the npm kit cache, and the curl `vibead` link). The npm launcher then removes the `@vibead/cli` package, so the `vibead` command is gone. With Homebrew, run `vibead uninstall && brew uninstall vibead`. Uninstall does not delete data held on VibeAd's servers. A `vibead telemetry off` marker is kept, so a later install stays private.
 
 npm 11 prints `npm warn install-scripts` lines for `@vibead/cli`: that is npm noting the package has an install script (it connects your agents); it is safe to ignore, and npm 12, which skips install scripts, leaves setup to your first `vibead` run.
 
 VibeAd counts how many times ads are shown, nothing else. Never your prompts or code. Stop it anytime with `vibead disable`.
 
 **Turn off ad counting but keep ads:** `vibead telemetry off` (or set `VIBEAD_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`). VibeAd stops reporting the ads it shows, ads have no click link, and the ad server keeps no per-install record of what you saw. Ads are still fetched with your anonymous install key. `vibead telemetry status` shows the setting; `vibead telemetry on` turns counting back on. The setting is the file `~/.vibead/telemetry-off`; `vibead uninstall` keeps it, so a reinstall stays private, and says where it is. Delete that file to reset it.
+
 </details>
 
 <details>
